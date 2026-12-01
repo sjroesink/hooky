@@ -6,10 +6,9 @@ on:
       - main
   workflow_dispatch:
 
-# Deployment uses a short-lived GitHub OIDC identity; no repository secret is required.
 permissions:
   contents: read
-  id-token: write
+  packages: write
 
 concurrency:
   group: deploy-hooky-production
@@ -17,25 +16,36 @@ concurrency:
 
 jobs:
   deploy:
-    name: Deploy hooky.sander.ninja
-    # This branch lives on two remotes; only one of them deploys. Without this
-    # the mirror requests an OIDC token of its own and fails the check.
+    name: Build & publish hooky.sander.ninja
+    # This branch lives on two remotes; only one of them publishes.
     if: github.repository == 'sjroesink/hooky'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Trigger authenticated Unraid deployment
-        run: |
-          set -euo pipefail
-          token="$(curl --fail --silent --show-error \
-            --header "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=deploy.roes.ink" | jq -r .value)"
-          test -n "$token"
-          response="$(curl --fail-with-body --silent --show-error \
-            --request POST \
-            --header "Authorization: Bearer ${token}" \
-            --header "Content-Type: application/json" \
-            --data '{"stack":"hooky"}' \
-            https://deploy.roes.ink/hooks/deploy)"
-          printf '%s\n' "$response"
-          printf '%s\n' "$response" | grep -Fq 'Deploy voltooid: hooky'
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ghcr.io/sjroesink/hooky:latest
+            ghcr.io/sjroesink/hooky:sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/sjroesink/hooky
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
